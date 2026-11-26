@@ -1,0 +1,15 @@
+/.agents/
+/.aws/
+/.codex/
+/.venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+/llama_cpp/
+*.gguf
+/logs/
+
+/dataset_download/tinystories/
+/dataset_traduzido/
+/dgx_files/tinystories_subset_train_sequential_200k*.json

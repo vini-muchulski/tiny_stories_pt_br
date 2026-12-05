@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+from contextlib import AsyncExitStack
 import fcntl
 import math
 from pathlib import Path
@@ -20,6 +21,7 @@ DEFAULT_SERVER_URL = "http://127.0.0.1:8022"
 DEFAULT_MODEL = "hy-mt3"
 DEFAULT_CONCURRENCY = 32
 DEFAULT_CHECKPOINT_SIZE = 32
+DEFAULT_TIMEOUT = 120.0
 PROMPT = (
     "Translate the following text into Brazilian Portuguese. Note that you should "
     "only output the translated result without any additional explanation:\n\n"
@@ -70,8 +72,9 @@ async def worker(client, model, split, output_dir, checkpoint_size, pending, row
     for story_id, story in pending:
         try:
             result = await translate(client, model, split, story_id, story["text"])
-        except (httpx.HTTPStatusError, httpx.ReadTimeout, ValueError, KeyError, IndexError, TypeError) as exc:
-            errors.append((story_id, str(exc)))
+        except (httpx.HTTPStatusError, httpx.TimeoutException, ValueError, KeyError, IndexError, TypeError) as exc:
+            detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            errors.append((story_id, detail))
             progress.set_postfix(erros=len(errors), refresh=False)
             continue
 
@@ -80,7 +83,7 @@ async def worker(client, model, split, output_dir, checkpoint_size, pending, row
             save_checkpoint(rows, output_dir, progress)
 
 
-async def run(dataset, completed, duration, split, output_dir, server_url, model, concurrency, checkpoint_size):
+async def run(dataset, completed, duration, split, output_dir, server_urls, model, concurrency, checkpoint_size, request_timeout):
     pending = (
         (story_id, story)
         for index, story in enumerate(dataset)
@@ -88,19 +91,36 @@ async def run(dataset, completed, duration, split, output_dir, server_url, model
     )
     rows = []
     errors = []
-    limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
-    timeout = httpx.Timeout(60.0, connect=5.0)
-    async with httpx.AsyncClient(base_url=server_url, limits=limits, timeout=timeout, trust_env=False) as client:
-        health = await client.get("/health", timeout=5.0)
-        health.raise_for_status()
+    per_client = max(1, math.ceil(concurrency / len(server_urls)))
+    limits = httpx.Limits(max_connections=per_client, max_keepalive_connections=per_client)
+    timeout = httpx.Timeout(request_timeout, connect=5.0)
+    async with AsyncExitStack() as stack:
+        clients = []
+        for url in server_urls:
+            client = await stack.enter_async_context(
+                httpx.AsyncClient(base_url=url, limits=limits, timeout=timeout, trust_env=False)
+            )
+            health = await client.get("/health", timeout=5.0)
+            health.raise_for_status()
+            clients.append(client)
 
         with tqdm(total=len(dataset), initial=len(completed), desc=split, unit="história") as progress:
             started_at = monotonic()
             workers = [
                 asyncio.create_task(
-                    worker(client, model, split, output_dir, checkpoint_size, pending, rows, errors, progress)
+                    worker(
+                        clients[idx % len(clients)],
+                        model,
+                        split,
+                        output_dir,
+                        checkpoint_size,
+                        pending,
+                        rows,
+                        errors,
+                        progress,
+                    )
                 )
-                for _ in range(concurrency)
+                for idx in range(concurrency)
             ]
             try:
                 done, _ = await asyncio.wait(workers, timeout=duration, return_when=asyncio.FIRST_EXCEPTION)
@@ -128,6 +148,7 @@ def main():
     parser.add_argument("--minutos", type=float, default=2)
     parser.add_argument("--concorrencia", type=int, default=DEFAULT_CONCURRENCY)
     parser.add_argument("--checkpoint", type=int, default=DEFAULT_CHECKPOINT_SIZE)
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     parser.add_argument("--url", default=DEFAULT_SERVER_URL)
     parser.add_argument("--modelo", default=DEFAULT_MODEL)
     parser.add_argument("--dataset-dir", type=Path, default=None)
@@ -140,6 +161,12 @@ def main():
         parser.error("--concorrencia deve ser maior que zero")
     if args.checkpoint < 1:
         parser.error("--checkpoint deve ser maior que zero")
+    if math.isnan(args.timeout) or math.isinf(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout deve ser um número positivo finito")
+
+    server_urls = [url.strip().rstrip("/") for url in args.url.split(",") if url.strip()]
+    if not server_urls:
+        parser.error("--url deve conter ao menos uma URL válida")
 
     dataset_dir = args.dataset_dir or (DEFAULT_DATASET_ROOT / args.split)
     output_dir = args.output_dir or (DEFAULT_OUTPUT_ROOT / args.split)
@@ -169,10 +196,11 @@ def main():
                     duration=duration,
                     split=args.split,
                     output_dir=output_dir,
-                    server_url=args.url,
+                    server_urls=server_urls,
                     model=args.modelo,
                     concurrency=args.concorrencia,
                     checkpoint_size=args.checkpoint,
+                    request_timeout=args.timeout,
                 )
             )
         except KeyboardInterrupt:

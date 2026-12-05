@@ -36,11 +36,11 @@ Abra dois terminais na raiz do projeto.
 ./scripts/iniciar_servidor.sh
 ```
 
-O script carrega `configs/rtx3090.env` por padrão e salva o log automaticamente em `logs/servidor-<timestamp>.log`. Para trocar de perfil ou sobrescrever variáveis (por exemplo, no DGX):
+O script carrega `configs/rtx3090.env` por padrão (1 instância na porta `8022`) e salva o log automaticamente em `logs/servidor-<timestamp>.log`. No DGX, `configs/dgx.env` sobe 4 instâncias de 32 slots (`8022`–`8025`) com `--backend-sampling` e `-t 4 -tb 4`:
 
 ```bash
-PERFIL=dgx ./scripts/iniciar_servidor.sh
-PERFIL=dgx PORT=8023 ./scripts/iniciar_servidor.sh
+CUDA_VISIBLE_DEVICES=2 PERFIL=dgx ./scripts/iniciar_servidor.sh
+CUDA_VISIBLE_DEVICES=2 PERFIL=dgx INSTANCIAS=2 PORT=8022 ./scripts/iniciar_servidor.sh
 ```
 
 ### Terminal 2 — Verificar saúde, traduzir e inspecionar
@@ -64,7 +64,16 @@ Traduzir a validação por dois minutos (retoma automaticamente a partir dos IDs
 .venv/bin/python -u scripts/traduzir.py --split validation --minutos 2 2>&1 | tee "logs/validacao-$(date +%Y%m%d-%H%M%S).log"
 ```
 
-Use `--minutos 0` para executar sem limite de tempo (por exemplo, ao processar todo o split `validation` ou `train`) e `--concorrencia` para ajustar o número de requisições paralelas.
+Use `--minutos 0` para executar sem limite de tempo (por exemplo, ao processar todo o split `validation` ou `train`), `--concorrencia` para ajustar o total de requisições paralelas, `--checkpoint` para o tamanho do lote Parquet e `--url` com URLs separadas por vírgula ao usar múltiplas instâncias no DGX:
+
+```bash
+.venv/bin/python -u scripts/traduzir.py \
+  --split validation \
+  --minutos 3 \
+  --concorrencia 128 \
+  --checkpoint 256 \
+  --url http://127.0.0.1:8022,http://127.0.0.1:8023,http://127.0.0.1:8024,http://127.0.0.1:8025
+```
 
 Inspecionar cinco amostras aleatórias (funciona com o servidor desligado):
 

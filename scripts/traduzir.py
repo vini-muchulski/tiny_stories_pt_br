@@ -28,17 +28,12 @@ PROMPT = (
 )
 
 
-def save_checkpoint(rows, output_dir, progress):
-    if not rows:
-        return
-
+def write_parquet(batch, output_dir):
     path = output_dir / f"part-{uuid4().hex}.parquet"
     temporary = path.with_suffix(".tmp")
-    pq.write_table(pa.Table.from_pylist(rows), temporary)
+    pq.write_table(pa.Table.from_pylist(batch), temporary)
     temporary.replace(path)
-    count = len(rows)
-    rows.clear()
-    progress.update(count)
+    return len(batch)
 
 
 async def translate(client, model, split, story_id, text):
@@ -68,7 +63,7 @@ async def translate(client, model, split, story_id, text):
     }
 
 
-async def worker(client, model, split, output_dir, checkpoint_size, pending, rows, errors, progress):
+async def worker(client, model, split, checkpoint_size, pending, rows, errors, progress, schedule_checkpoint):
     for story_id, story in pending:
         try:
             result = await translate(client, model, split, story_id, story["text"])
@@ -80,7 +75,7 @@ async def worker(client, model, split, output_dir, checkpoint_size, pending, row
 
         rows.append(result)
         if len(rows) >= checkpoint_size:
-            save_checkpoint(rows, output_dir, progress)
+            schedule_checkpoint()
 
 
 async def run(dataset, completed, duration, split, output_dir, server_urls, model, concurrency, checkpoint_size, request_timeout):
@@ -91,6 +86,7 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
     )
     rows = []
     errors = []
+    write_tasks = set()
     per_client = max(1, math.ceil(concurrency / len(server_urls)))
     limits = httpx.Limits(max_connections=per_client, max_keepalive_connections=per_client)
     timeout = httpx.Timeout(request_timeout, connect=5.0)
@@ -105,6 +101,21 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
             clients.append(client)
 
         with tqdm(total=len(dataset), initial=len(completed), desc=split, unit="história") as progress:
+            def schedule_checkpoint():
+                if not rows:
+                    return
+                batch = rows.copy()
+                rows.clear()
+                task = asyncio.create_task(asyncio.to_thread(write_parquet, batch, output_dir))
+                write_tasks.add(task)
+
+                def on_done(done_task):
+                    write_tasks.discard(done_task)
+                    if not done_task.cancelled() and done_task.exception() is None:
+                        progress.update(done_task.result())
+
+                task.add_done_callback(on_done)
+
             started_at = monotonic()
             workers = [
                 asyncio.create_task(
@@ -112,12 +123,12 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
                         clients[idx % len(clients)],
                         model,
                         split,
-                        output_dir,
                         checkpoint_size,
                         pending,
                         rows,
                         errors,
                         progress,
+                        schedule_checkpoint,
                     )
                 )
                 for idx in range(concurrency)
@@ -130,7 +141,9 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
                 for task in workers:
                     task.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
-                save_checkpoint(rows, output_dir, progress)
+                schedule_checkpoint()
+                if write_tasks:
+                    await asyncio.gather(*write_tasks)
 
     elapsed = monotonic() - started_at
     print(
@@ -143,6 +156,9 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
 
 
 def main():
+    pa.set_cpu_count(2)
+    pa.set_io_thread_count(2)
+
     parser = argparse.ArgumentParser(description="Traduz um split do TinyStories usando o servidor llama.cpp.")
     parser.add_argument("--split", default="validation")
     parser.add_argument("--minutos", type=float, default=2)

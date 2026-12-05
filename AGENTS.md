@@ -16,7 +16,7 @@ Traduzir os splits `train` e `validation` do TinyStories de inglês para portugu
 
 ## Execução local
 
-- Na raiz do projeto, execute `./scripts/iniciar_servidor.sh` em um terminal separado (`PERFIL=rtx3090` por padrão; `PERFIL=dgx` sobe 4 instâncias de 32 slots nas portas `8022`–`8025` com `--backend-sampling` e `-t 4 -tb 4`; veja `README.md` para variáveis de ambiente e comandos auxiliares).
+- Na raiz do projeto, execute `./scripts/iniciar_servidor.sh` em um terminal separado (`PERFIL=rtx3090` por padrão; `PERFIL=dgx` sobe 1 instância de 64 slots com `CTX=131072`, `--backend-sampling` e `-t 8 -tb 8`, com suporte opcional a `INSTANCIAS>1`; veja `README.md` para variáveis de ambiente e comandos auxiliares).
 - Execute `.venv/bin/python -u scripts/traduzir.py --split validation --minutos 2` com o servidor ativo (`--minutos 0` executa sem limite de tempo; `--url` aceita múltiplas URLs separadas por vírgula e `--timeout` define o limite por requisição). O cliente envia uma história por requisição, mantém até 32 requisições concorrentes por padrão e mostra uma única barra de progresso.
 - O cliente grava checkpoints Parquet em `data/translated/<split>/` a cada 32 traduções completas e ao encerrar. A retomada pula os IDs já salvos. Para repetir um teste do zero e preservar a comparação, arquive o diretório atual antes de executar novamente.
 - Execute `.venv/bin/python -u scripts/inspecionar_amostras.py --quantidade 5` para inspecionar amostras aleatórias dos Parquet, com o original e a tradução. O padrão é três amostras.

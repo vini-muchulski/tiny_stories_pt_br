@@ -63,16 +63,22 @@ async def translate(client, model, split, story_id, text):
     }
 
 
-async def worker(client, model, split, checkpoint_size, pending, rows, errors, progress, schedule_checkpoint):
+async def worker(client, model, split, checkpoint_size, pending, rows, errors, progress, schedule_checkpoint, state):
     for story_id, story in pending:
         try:
             result = await translate(client, model, split, story_id, story["text"])
-        except (httpx.HTTPStatusError, httpx.TimeoutException, ValueError, KeyError, IndexError, TypeError) as exc:
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
             errors.append((story_id, detail))
             progress.set_postfix(erros=len(errors), refresh=False)
+            if isinstance(exc, httpx.ConnectError):
+                state["connect_errors"] += 1
+                if state["connect_errors"] >= state["max_connect_errors"]:
+                    raise
+                await asyncio.sleep(0.5)
             continue
 
+        state["connect_errors"] = 0
         rows.append(result)
         if len(rows) >= checkpoint_size:
             schedule_checkpoint()
@@ -87,6 +93,7 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
     rows = []
     errors = []
     write_tasks = set()
+    state = {"connect_errors": 0, "max_connect_errors": max(10, concurrency)}
     per_client = max(1, math.ceil(concurrency / len(server_urls)))
     limits = httpx.Limits(max_connections=per_client, max_keepalive_connections=per_client)
     timeout = httpx.Timeout(request_timeout, connect=5.0)
@@ -129,6 +136,7 @@ async def run(dataset, completed, duration, split, output_dir, server_urls, mode
                         errors,
                         progress,
                         schedule_checkpoint,
+                        state,
                     )
                 )
                 for idx in range(concurrency)
@@ -222,7 +230,8 @@ def main():
         except KeyboardInterrupt:
             print("Execução interrompida. As traduções concluídas foram salvas.")
         except httpx.HTTPError as exc:
-            raise SystemExit(f"Erro na comunicação com o servidor: {exc}") from exc
+            detail = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+            raise SystemExit(f"Erro na comunicação com o servidor: {detail}") from exc
 
 
 if __name__ == "__main__":

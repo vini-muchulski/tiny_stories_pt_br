@@ -1,4 +1,0 @@
-vini@vinni225:~/.lmstudio/models/tencent/Hy-MT3-1.8B-GGUF$ ls
-Hy-MT3-1.8B-Q8_0.gguf
-vini@vinni225:~/.lmstudio/models/tencent/Hy-MT3-1.8B-GGUF$ pwd
-/home/vini/.lmstudio/models/tencent/Hy-MT3-1.8B-GGUF

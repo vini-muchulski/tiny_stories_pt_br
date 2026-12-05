@@ -5,19 +5,23 @@ from random import sample
 import pyarrow.parquet as pq
 
 
-OUTPUT_DIR = Path(__file__).resolve().parent / "dataset_traduzido" / "validation"
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT_ROOT = ROOT / "data" / "translated"
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Exibe amostras traduzidas da validação do TinyStories.")
+    parser = argparse.ArgumentParser(description="Exibe amostras traduzidas do TinyStories.")
+    parser.add_argument("--split", default="validation")
     parser.add_argument("--quantidade", type=int, default=3)
+    parser.add_argument("--dir", dest="output_dir", type=Path, default=None)
     args = parser.parse_args()
     if args.quantidade < 1:
         parser.error("--quantidade deve ser maior que zero")
 
-    files = sorted(OUTPUT_DIR.glob("part-*.parquet"))
+    output_dir = args.output_dir or (DEFAULT_OUTPUT_ROOT / args.split)
+    files = sorted(output_dir.glob("part-*.parquet"))
     if not files:
-        raise SystemExit(f"Nenhum Parquet encontrado em {OUTPUT_DIR}")
+        raise SystemExit(f"Nenhum Parquet encontrado em {output_dir}")
 
     table = pq.read_table([str(path) for path in files], columns=["id", "text_en", "text_pt_br"])
     count = min(args.quantidade, table.num_rows)

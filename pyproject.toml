@@ -1,0 +1,12 @@
+[project]
+name = "tinystories-ptbr"
+version = "0.1.0"
+description = "Tradução do TinyStories para PT-BR com Tencent Hy-MT3 1.8B GGUF e llama.cpp"
+requires-python = ">=3.12"
+dependencies = [
+    "datasets",
+    "httpx",
+    "huggingface-hub",
+    "pyarrow",
+    "tqdm",
+]

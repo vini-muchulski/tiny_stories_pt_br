@@ -12,7 +12,8 @@ BINARY_ARCHIVE = f"llama-{RELEASE}-bin-{PLATFORM}.tar.gz"
 CUDA_ARCHIVE = f"cudart-{BINARY_ARCHIVE}"
 BINARY_SHA256 = "f92c568b56fa39afb92ead65a899a618d2ef29cff4ca2b739d51eb777c55b12e"
 CUDA_SHA256 = "7950380b5b88ce0f7ef082f3a86c23a93a11f39dad9c3a7a0d838ad017d1e4b3"
-INSTALL_ROOT = Path(__file__).resolve().parent / "llama_cpp"
+ROOT = Path(__file__).resolve().parent.parent
+INSTALL_ROOT = ROOT / "bin" / "llama_cpp"
 INSTALL_DIR = INSTALL_ROOT / f"{RELEASE}-cuda12.8"
 
 

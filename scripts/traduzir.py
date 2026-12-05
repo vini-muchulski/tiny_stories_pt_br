@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import fcntl
+import math
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
@@ -12,25 +13,24 @@ from datasets import load_from_disk
 from tqdm import tqdm
 
 
-ROOT = Path(__file__).resolve().parent
-SPLIT = "validation"
-DATASET_DIR = ROOT / "dataset_download" / "tinystories" / SPLIT
-OUTPUT_DIR = ROOT / "dataset_traduzido" / SPLIT
-SERVER_URL = "http://127.0.0.1:8022"
-MODEL = "hy-mt3"
-CONCURRENCY = 32
-CHECKPOINT_SIZE = 32
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATASET_ROOT = ROOT / "data" / "raw" / "tinystories"
+DEFAULT_OUTPUT_ROOT = ROOT / "data" / "translated"
+DEFAULT_SERVER_URL = "http://127.0.0.1:8022"
+DEFAULT_MODEL = "hy-mt3"
+DEFAULT_CONCURRENCY = 32
+DEFAULT_CHECKPOINT_SIZE = 32
 PROMPT = (
     "Translate the following text into Brazilian Portuguese. Note that you should "
     "only output the translated result without any additional explanation:\n\n"
 )
 
 
-def save_checkpoint(rows, progress):
+def save_checkpoint(rows, output_dir, progress):
     if not rows:
         return
 
-    path = OUTPUT_DIR / f"part-{uuid4().hex}.parquet"
+    path = output_dir / f"part-{uuid4().hex}.parquet"
     temporary = path.with_suffix(".tmp")
     pq.write_table(pa.Table.from_pylist(rows), temporary)
     temporary.replace(path)
@@ -39,11 +39,11 @@ def save_checkpoint(rows, progress):
     progress.update(count)
 
 
-async def translate(client, story_id, text):
+async def translate(client, model, split, story_id, text):
     response = await client.post(
         "/v1/chat/completions",
         json={
-            "model": MODEL,
+            "model": model,
             "messages": [{"role": "user", "content": PROMPT + text}],
             "max_tokens": 4096,
         },
@@ -58,7 +58,7 @@ async def translate(client, story_id, text):
 
     return {
         "id": story_id,
-        "split": SPLIT,
+        "split": split,
         "text_en": text,
         "text_pt_br": translation.strip(),
         "prompt_tokens": body["usage"]["prompt_tokens"],
@@ -66,37 +66,42 @@ async def translate(client, story_id, text):
     }
 
 
-async def worker(client, pending, rows, errors, progress):
+async def worker(client, model, split, output_dir, checkpoint_size, pending, rows, errors, progress):
     for story_id, story in pending:
         try:
-            result = await translate(client, story_id, story["text"])
+            result = await translate(client, model, split, story_id, story["text"])
         except (httpx.HTTPStatusError, httpx.ReadTimeout, ValueError, KeyError, IndexError, TypeError) as exc:
             errors.append((story_id, str(exc)))
             progress.set_postfix(erros=len(errors), refresh=False)
             continue
 
         rows.append(result)
-        if len(rows) >= CHECKPOINT_SIZE:
-            save_checkpoint(rows, progress)
+        if len(rows) >= checkpoint_size:
+            save_checkpoint(rows, output_dir, progress)
 
 
-async def run(dataset, completed, duration):
+async def run(dataset, completed, duration, split, output_dir, server_url, model, concurrency, checkpoint_size):
     pending = (
         (story_id, story)
         for index, story in enumerate(dataset)
-        if (story_id := f"{SPLIT}:{index:08d}") not in completed
+        if (story_id := f"{split}:{index:08d}") not in completed
     )
     rows = []
     errors = []
-    limits = httpx.Limits(max_connections=CONCURRENCY, max_keepalive_connections=CONCURRENCY)
+    limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
     timeout = httpx.Timeout(60.0, connect=5.0)
-    async with httpx.AsyncClient(base_url=SERVER_URL, limits=limits, timeout=timeout, trust_env=False) as client:
+    async with httpx.AsyncClient(base_url=server_url, limits=limits, timeout=timeout, trust_env=False) as client:
         health = await client.get("/health", timeout=5.0)
         health.raise_for_status()
 
-        with tqdm(total=len(dataset), initial=len(completed), desc=SPLIT, unit="história") as progress:
+        with tqdm(total=len(dataset), initial=len(completed), desc=split, unit="história") as progress:
             started_at = monotonic()
-            workers = [asyncio.create_task(worker(client, pending, rows, errors, progress)) for _ in range(CONCURRENCY)]
+            workers = [
+                asyncio.create_task(
+                    worker(client, model, split, output_dir, checkpoint_size, pending, rows, errors, progress)
+                )
+                for _ in range(concurrency)
+            ]
             try:
                 done, _ = await asyncio.wait(workers, timeout=duration, return_when=asyncio.FIRST_EXCEPTION)
                 for task in done:
@@ -105,7 +110,7 @@ async def run(dataset, completed, duration):
                 for task in workers:
                     task.cancel()
                 await asyncio.gather(*workers, return_exceptions=True)
-                save_checkpoint(rows, progress)
+                save_checkpoint(rows, output_dir, progress)
 
     elapsed = monotonic() - started_at
     print(
@@ -118,30 +123,58 @@ async def run(dataset, completed, duration):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Traduz a validação do TinyStories por tempo limitado.")
+    parser = argparse.ArgumentParser(description="Traduz um split do TinyStories usando o servidor llama.cpp.")
+    parser.add_argument("--split", default="validation")
     parser.add_argument("--minutos", type=float, default=2)
+    parser.add_argument("--concorrencia", type=int, default=DEFAULT_CONCURRENCY)
+    parser.add_argument("--checkpoint", type=int, default=DEFAULT_CHECKPOINT_SIZE)
+    parser.add_argument("--url", default=DEFAULT_SERVER_URL)
+    parser.add_argument("--modelo", default=DEFAULT_MODEL)
+    parser.add_argument("--dataset-dir", type=Path, default=None)
+    parser.add_argument("--output-dir", type=Path, default=None)
     args = parser.parse_args()
-    if not 0 < args.minutos < float("inf"):
-        parser.error("--minutos deve ser um número positivo e finito")
 
-    dataset = load_from_disk(str(DATASET_DIR))
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    with (OUTPUT_DIR / ".lock").open("a") as lock:
+    if math.isnan(args.minutos) or math.isinf(args.minutos) or args.minutos < 0:
+        parser.error("--minutos deve ser zero (sem limite) ou um número positivo finito")
+    if args.concorrencia < 1:
+        parser.error("--concorrencia deve ser maior que zero")
+    if args.checkpoint < 1:
+        parser.error("--checkpoint deve ser maior que zero")
+
+    dataset_dir = args.dataset_dir or (DEFAULT_DATASET_ROOT / args.split)
+    output_dir = args.output_dir or (DEFAULT_OUTPUT_ROOT / args.split)
+    duration = None if args.minutos == 0 else args.minutos * 60
+
+    dataset = load_from_disk(str(dataset_dir))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with (output_dir / ".lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("Já existe uma execução usando este diretório de saída.") from None
 
         completed = set()
-        for path in OUTPUT_DIR.glob("part-*.parquet"):
+        for path in output_dir.glob("part-*.parquet"):
             completed.update(pq.read_table(path, columns=["id"])["id"].to_pylist())
 
         if len(completed) == len(dataset):
-            print(f"Validação concluída: {len(completed)} histórias salvas.")
+            print(f"Split '{args.split}' concluído: {len(completed)} histórias salvas.")
             return
 
         try:
-            asyncio.run(run(dataset, completed, args.minutos * 60))
+            asyncio.run(
+                run(
+                    dataset=dataset,
+                    completed=completed,
+                    duration=duration,
+                    split=args.split,
+                    output_dir=output_dir,
+                    server_url=args.url,
+                    model=args.modelo,
+                    concurrency=args.concorrencia,
+                    checkpoint_size=args.checkpoint,
+                )
+            )
         except KeyboardInterrupt:
             print("Execução interrompida. As traduções concluídas foram salvas.")
         except httpx.HTTPError as exc:

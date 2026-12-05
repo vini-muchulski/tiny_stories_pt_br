@@ -5,6 +5,7 @@ Pipeline para traduzir os splits `train` e `validation` do dataset [roneneldan/T
 ## Estrutura do repositório
 
 - `scripts/`: scripts de setup, inicialização do servidor, tradução e inspeção.
+- `configs/`: perfis de hardware para o servidor (`rtx3090.env` e `dgx.env`).
 - `docs/`: documentação de referência (`plano_traducao.md` e `model_card_hy_mt3.md`).
 - `legacy/`: notebooks e dados do fluxo anterior (`translategemma_dgx/` e `download_tiny_stories.ipynb`).
 - `bin/` *(ignorado pelo Git)*: binários locais do `llama.cpp` com CUDA 12.8.
@@ -35,10 +36,11 @@ Abra dois terminais na raiz do projeto.
 ./scripts/iniciar_servidor.sh
 ```
 
-O script salva o log automaticamente em `logs/servidor-<timestamp>.log` e permite sobrescrever parâmetros via variáveis de ambiente (por exemplo, ao rodar no DGX):
+O script carrega `configs/rtx3090.env` por padrão e salva o log automaticamente em `logs/servidor-<timestamp>.log`. Para trocar de perfil ou sobrescrever variáveis (por exemplo, no DGX):
 
 ```bash
-DEVICE=CUDA0 SLOTS=64 CTX=131072 PORT=8022 ./scripts/iniciar_servidor.sh
+PERFIL=dgx ./scripts/iniciar_servidor.sh
+PERFIL=dgx PORT=8023 ./scripts/iniciar_servidor.sh
 ```
 
 ### Terminal 2 — Verificar saúde, traduzir e inspecionar

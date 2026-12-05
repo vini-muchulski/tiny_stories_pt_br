@@ -2,6 +2,18 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG_FILE="${CONFIG_FILE:-${ROOT_DIR}/configs/${PERFIL:-rtx3090}.env}"
+if [[ ! -f "${CONFIG_FILE}" ]]; then
+  echo "Arquivo de configuração não encontrado: ${CONFIG_FILE}" >&2
+  exit 1
+fi
+while IFS='=' read -r key value || [[ -n "${key}" ]]; do
+  [[ -z "${key}" || "${key}" == \#* ]] && continue
+  if [[ -z "${!key+x}" ]]; then
+    export "${key}=${value}"
+  fi
+done < "${CONFIG_FILE}"
+
 LLAMA_SERVER="${LLAMA_SERVER:-${ROOT_DIR}/bin/llama_cpp/b12676-cuda12.8/llama-server}"
 MODEL_PATH="${MODEL_PATH:-${ROOT_DIR}/models/Hy-MT3-1.8B-Q8_0.gguf}"
 ALIAS="${ALIAS:-hy-mt3}"

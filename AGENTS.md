@@ -6,7 +6,8 @@ Traduzir os splits `train` e `validation` do TinyStories de inglês para portugu
 
 ## Estrutura e estado
 
-- `pyproject.toml` declara as dependências Python 3.12 (`datasets`, `httpx`, `huggingface-hub`, `pyarrow`, `tqdm`) para criar a `.venv` com `uv sync`.
+- `pyproject.toml`, `uv.lock` e `.python-version` declaram e fixam o ambiente Python 3.12 (`datasets`, `httpx`, `huggingface-hub`, `pyarrow`, `tqdm`) para criar a `.venv` com `uv sync`.
+- `configs/` guarda perfis de hardware (`rtx3090.env` e `dgx.env`) carregados por `scripts/iniciar_servidor.sh` via `PERFIL` (padrão `rtx3090`).
 - `scripts/01_baixar_llama_cpp.py` instala a build oficial `b12676` para Linux x86-64 com as bibliotecas CUDA 12.8 em `bin/llama_cpp/b12676-cuda12.8/` conferindo o SHA-256 dos dois pacotes. A build já está instalada e foi usada nos testes locais do Hy-MT3.
 - `scripts/02_baixar_dataset.py` baixa o TinyStories e o salva em Apache Arrow em `data/raw/tinystories/` (2.119.719 histórias em `train` e 21.990 em `validation`). O notebook original com a saída registrada foi preservado em `legacy/download_tiny_stories.ipynb`. Leia a cópia local com `load_from_disk()` e use a coluna `text`.
 - `scripts/03_baixar_modelo.py` baixa o GGUF do Hugging Face (`tencent/Hy-MT3-1.8B-GGUF`) para `models/Hy-MT3-1.8B-Q8_0.gguf`. O arquivo já está presente localmente; use esse caminho com `-m`.
@@ -15,7 +16,7 @@ Traduzir os splits `train` e `validation` do TinyStories de inglês para portugu
 
 ## Execução local
 
-- Na raiz do projeto, execute `./scripts/iniciar_servidor.sh` em um terminal separado (veja `README.md` para variáveis de ambiente e comandos auxiliares). O servidor carrega o GGUF em `CUDA0`, usa 32 slots com continuous batching, grava logs em `logs/` e expõe a API em `http://127.0.0.1:8022/v1` com o alias `hy-mt3`.
+- Na raiz do projeto, execute `./scripts/iniciar_servidor.sh` em um terminal separado (`PERFIL=rtx3090` por padrão; veja `README.md` para `PERFIL=dgx`, variáveis de ambiente e comandos auxiliares). O servidor carrega o GGUF em `CUDA0`, usa 32 slots com continuous batching, grava logs em `logs/` e expõe a API em `http://127.0.0.1:8022/v1` com o alias `hy-mt3`.
 - Execute `.venv/bin/python -u scripts/traduzir.py --split validation --minutos 2` com o servidor ativo (`--minutos 0` executa sem limite de tempo). O cliente envia uma história por requisição, mantém até 32 requisições concorrentes por padrão e mostra uma única barra de progresso.
 - O cliente grava checkpoints Parquet em `data/translated/<split>/` a cada 32 traduções completas e ao encerrar. A retomada pula os IDs já salvos. Para repetir um teste do zero e preservar a comparação, arquive o diretório atual antes de executar novamente.
 - Execute `.venv/bin/python -u scripts/inspecionar_amostras.py --quantidade 5` para inspecionar amostras aleatórias dos Parquet, com o original e a tradução. O padrão é três amostras.
